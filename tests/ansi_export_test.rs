@@ -134,6 +134,111 @@ fn test_ansi_export_tables() {
     assert!(output.contains("📊")); // Table icon
 }
 
+#[test]
+fn test_ansi_export_table_columns_line_up() {
+    use doxx::document::{DocumentMetadata, TableCell, TableData};
+    use unicode_width::UnicodeWidthStr;
+
+    let cell = |text: &str| TableCell::new(text.to_string());
+    let table = TableData::new(
+        vec![cell("Fuse"), cell("Circuit")],
+        vec![
+            vec![cell("7.5"), cell("Подсветка")],
+            vec![cell("15"), cell("Lamps")],
+            vec![cell("10"), cell("大灯")],
+        ],
+    );
+    let document = Document {
+        title: "Table".to_string(),
+        metadata: DocumentMetadata {
+            file_path: "table.docx".to_string(),
+            file_size: 0,
+            word_count: 0,
+            page_count: 0,
+            created: None,
+            modified: None,
+            author: None,
+        },
+        elements: vec![DocumentElement::Table { table }],
+        image_options: Default::default(),
+    };
+    let options = AnsiOptions {
+        terminal_width: 80,
+        color_depth: ColorDepth::Monochrome,
+    };
+
+    let output = export_to_ansi_with_options(&document, &options).unwrap();
+    let plain = strip_ansi_codes(&output);
+    let lines: Vec<&str> = plain
+        .lines()
+        .filter(|l| l.starts_with('│') || l.starts_with('├'))
+        .collect();
+    assert_eq!(lines.len(), 5, "{plain}");
+    // Every row, and the rule, has its column borders in the same columns
+    let borders = |line: &str| -> Vec<usize> {
+        let mut at = 0;
+        let mut found = Vec::new();
+        for ch in line.chars() {
+            if matches!(ch, '│' | '├' | '┼' | '┤') {
+                found.push(at);
+            }
+            at += UnicodeWidthStr::width(ch.to_string().as_str());
+        }
+        found
+    };
+    for line in &lines {
+        assert_eq!(borders(line), borders(lines[0]), "{plain}");
+    }
+    assert!(lines[2].contains("Подсветка"));
+    assert!(lines[4].contains("大灯"));
+}
+
+#[test]
+fn test_ansi_export_wide_table_fits_the_terminal() {
+    use doxx::document::{TableCell, TableData};
+    use unicode_width::UnicodeWidthStr;
+
+    let cell = |text: &str| TableCell::new(text.to_string());
+    let words: Vec<String> = (0..50).map(|i| format!("word{i}")).collect();
+    let long_word = "x".repeat(100);
+    let wide = "大灯".repeat(30);
+    let mut document = create_test_document();
+    document.elements = vec![DocumentElement::Table {
+        table: TableData::new(
+            vec![cell("Id"), cell("Notes")],
+            vec![
+                vec![cell("1"), cell(&words.join(" "))],
+                vec![cell("2"), cell(&long_word)],
+                vec![cell("3"), cell(&wide)],
+                vec![cell("4"), cell("short")],
+            ],
+        ),
+    }];
+    let options = AnsiOptions {
+        terminal_width: 80,
+        color_depth: ColorDepth::Monochrome,
+    };
+
+    let plain = strip_ansi_codes(&export_to_ansi_with_options(&document, &options).unwrap());
+    let lines: Vec<&str> = plain
+        .lines()
+        .filter(|l| l.starts_with('│') || l.starts_with('├'))
+        .collect();
+    for line in &lines {
+        assert_eq!(UnicodeWidthStr::width(*line), 80, "{plain}");
+    }
+
+    // Nothing is cut: the second column still holds every cell in full
+    let notes: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.split('│').nth(2))
+        .map(str::trim)
+        .collect();
+    assert!(notes.join(" ").contains(&words.join(" ")), "{plain}");
+    assert!(notes.concat().contains(&long_word), "{plain}");
+    assert!(notes.concat().contains(&wide), "{plain}");
+}
+
 // Helper functions to create test documents
 
 fn create_test_document() -> Document {
