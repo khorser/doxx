@@ -134,6 +134,83 @@ fn test_ansi_export_tables() {
     assert!(output.contains("📊")); // Table icon
 }
 
+#[test]
+fn test_ansi_export_table_columns_line_up() {
+    use doxx::document::{DocumentMetadata, TableCell, TableData};
+    use unicode_width::UnicodeWidthStr;
+
+    let cell = |text: &str| TableCell::new(text.to_string());
+    let table = TableData::new(
+        vec![cell("Fuse"), cell("Circuit")],
+        vec![
+            vec![cell("7.5"), cell("Подсветка")],
+            vec![cell("15"), cell("Lamps")],
+            vec![cell("10"), cell("大灯")],
+        ],
+    );
+    let document = Document {
+        title: "Table".to_string(),
+        metadata: DocumentMetadata {
+            file_path: "table.docx".to_string(),
+            file_size: 0,
+            word_count: 0,
+            page_count: 0,
+            created: None,
+            modified: None,
+            author: None,
+        },
+        elements: vec![DocumentElement::Table { table }],
+        image_options: Default::default(),
+    };
+    let options = AnsiOptions {
+        terminal_width: 80,
+        color_depth: ColorDepth::Monochrome,
+    };
+
+    let output = export_to_ansi_with_options(&document, &options).unwrap();
+    let plain = strip_ansi(&output);
+    let lines: Vec<&str> = plain
+        .lines()
+        .filter(|l| l.starts_with('│') || l.starts_with('├'))
+        .collect();
+    assert_eq!(lines.len(), 5, "{plain}");
+    // Every row, and the rule, has its column borders in the same columns
+    let borders = |line: &str| -> Vec<usize> {
+        let mut at = 0;
+        let mut found = Vec::new();
+        for ch in line.chars() {
+            if matches!(ch, '│' | '├' | '┼' | '┤') {
+                found.push(at);
+            }
+            at += UnicodeWidthStr::width(ch.to_string().as_str());
+        }
+        found
+    };
+    for line in &lines {
+        assert_eq!(borders(line), borders(lines[0]), "{plain}");
+    }
+    assert!(lines[2].contains("Подсветка"));
+    assert!(lines[4].contains("大灯"));
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            // CSI: ESC [ parameters final-byte
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(ch);
+        }
+    }
+    plain
+}
+
 // Helper functions to create test documents
 
 fn create_test_document() -> Document {

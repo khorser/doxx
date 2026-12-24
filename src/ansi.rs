@@ -471,39 +471,78 @@ fn write_ansi_table(output: &mut String, table: &TableData, options: &AnsiOption
         output.push('\n');
     }
 
-    // Simple table rendering for ANSI
-    if !table.headers.is_empty() {
-        // Headers
-        write!(output, "│")?;
-        for header in &table.headers {
-            write!(
-                output,
-                " {}{}{} │",
-                format_ansi_text("", true, false, false, false, None, options),
-                header.content,
-                format_ansi_reset()
-            )?;
-        }
-        writeln!(output)?;
+    if table.headers.is_empty() {
+        return Ok(());
+    }
 
-        // Separator
-        write!(output, "├")?;
-        for _ in &table.headers {
-            write!(output, "─────┼")?;
-        }
-        writeln!(output, "┤")?;
-
-        // Rows
-        for row in &table.rows {
-            write!(output, "│")?;
-            for cell in row {
-                write!(output, " {} │", cell.content)?;
-            }
-            writeln!(output)?;
+    // Columns as wide as their widest cell, measured in terminal columns
+    let columns = std::iter::once(&table.headers)
+        .chain(&table.rows)
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0);
+    let mut widths = vec![0; columns];
+    for row in std::iter::once(&table.headers).chain(&table.rows) {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(UnicodeWidthStr::width(cell.content.trim()));
         }
     }
 
+    write_ansi_table_row(
+        output,
+        &table.headers,
+        &widths,
+        &table.metadata.column_alignments,
+        true,
+        options,
+    )?;
+    let rule: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+    writeln!(output, "├{}┤", rule.join("┼"))?;
+    for row in &table.rows {
+        write_ansi_table_row(output, row, &widths, &[], false, options)?;
+    }
+
     Ok(())
+}
+
+fn write_ansi_table_row(
+    output: &mut String,
+    cells: &[TableCell],
+    widths: &[usize],
+    column_alignments: &[TextAlignment],
+    bold: bool,
+    options: &AnsiOptions,
+) -> Result<()> {
+    write!(output, "│")?;
+    for (i, &width) in widths.iter().enumerate() {
+        let cell = cells.get(i);
+        let text = cell.map_or("", |c| c.content.trim());
+        // a header follows its column (numbers right), a cell its own alignment
+        let alignment = match (bold, column_alignments.get(i)) {
+            (true, Some(&column)) => column,
+            _ => cell.map_or(TextAlignment::Left, |c| c.alignment),
+        };
+        let padded = pad_to_width(text, width, alignment);
+        if bold && !text.is_empty() {
+            let formatted = format_ansi_text(&padded, true, false, false, false, None, options);
+            write!(output, " {formatted} │")?;
+        } else {
+            write!(output, " {padded} │")?;
+        }
+    }
+    writeln!(output)?;
+    Ok(())
+}
+
+/// text padded with spaces to width terminal columns
+fn pad_to_width(text: &str, width: usize, alignment: TextAlignment) -> String {
+    let padding = width.saturating_sub(UnicodeWidthStr::width(text));
+    let (left, right) = match alignment {
+        TextAlignment::Right => (padding, 0),
+        TextAlignment::Center => (padding / 2, padding - padding / 2),
+        TextAlignment::Left | TextAlignment::Justify => (0, padding),
+    };
+    format!("{}{text}{}", " ".repeat(left), " ".repeat(right))
 }
 
 fn format_ansi_text(
