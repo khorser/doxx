@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Custom key bindings for the spacebar were silently dropped due to whitespace trimming during config parsing
 - TUI text wrapping now breaks at word boundaries instead of splitting words mid-character, matching the ANSI export ([#83](https://github.com/bgreenwell/doxx/issues/83))
+- Table cells no longer get a space between text runs, which split words that Word stores in several runs ("swi tches", "12 . ( 7.5 )"); a cell's paragraphs, tabs and line breaks become one space
 
 ## [0.1.4] - 2026-05-26
 

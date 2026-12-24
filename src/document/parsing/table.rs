@@ -30,6 +30,9 @@ pub(crate) fn extract_table_data(table: &docx_rs::Table) -> Option<DocumentEleme
             for content in &cell.children {
                 match content {
                     docx_rs::TableCellContent::Paragraph(para) => {
+                        // Runs join as they are (a word can span runs);
+                        // paragraphs, tabs and line breaks become one space.
+                        let mut separate = true;
                         for para_child in &para.children {
                             if let docx_rs::ParagraphChild::Run(run) = para_child {
                                 // Extract formatting from the first run
@@ -38,11 +41,22 @@ pub(crate) fn extract_table_data(table: &docx_rs::Table) -> Option<DocumentEleme
                                 }
 
                                 for run_child in &run.children {
-                                    if let docx_rs::RunChild::Text(text_elem) = run_child {
-                                        if !cell_text.is_empty() && !cell_text.ends_with(' ') {
-                                            cell_text.push(' ');
+                                    match run_child {
+                                        docx_rs::RunChild::Text(text_elem) => {
+                                            if separate
+                                                && !cell_text.is_empty()
+                                                && !cell_text.ends_with(char::is_whitespace)
+                                                && !text_elem.text.starts_with(char::is_whitespace)
+                                            {
+                                                cell_text.push(' ');
+                                            }
+                                            separate = false;
+                                            cell_text.push_str(&text_elem.text);
                                         }
-                                        cell_text.push_str(&text_elem.text);
+                                        docx_rs::RunChild::Tab(_)
+                                        | docx_rs::RunChild::PTab(_)
+                                        | docx_rs::RunChild::Break(_) => separate = true,
+                                        _ => {}
                                     }
                                 }
                             }
@@ -561,6 +575,39 @@ mod tests {
         };
         assert_eq!(data.headers.len(), 1);
         assert!(data.rows.is_empty());
+    }
+
+    #[test]
+    fn extract_table_data_joins_runs_as_they_are_and_separates_paragraphs_tabs_and_breaks() {
+        // Word splits text into runs anywhere, even inside a word.
+        let split = Paragraph::new()
+            .add_run(Run::new().add_text("12"))
+            .add_run(Run::new().add_text(". "))
+            .add_run(Run::new().add_text("("))
+            .add_run(Run::new().add_text("7.5"))
+            .add_run(Run::new().add_text(") s"))
+            .add_run(Run::new().add_text("witches"));
+        let second = Paragraph::new().add_run(
+            Run::new()
+                .add_text("and")
+                .add_tab()
+                .add_text("lamps")
+                .add_break(docx_rs::BreakType::TextWrapping)
+                .add_text("(rear)"),
+        );
+        let cell = docx_rs::TableCell::new()
+            .add_paragraph(split)
+            .add_paragraph(second);
+        let table = Table::new(vec![TableRow::new(vec![cell])]);
+
+        let element = extract_table_data(&table).expect("table should have content");
+        let DocumentElement::Table { table: data } = element else {
+            panic!("expected a Table element");
+        };
+        assert_eq!(
+            data.headers[0].content,
+            "12. (7.5) switches and lamps (rear)"
+        );
     }
 
     #[test]
