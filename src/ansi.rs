@@ -471,39 +471,130 @@ fn write_ansi_table(output: &mut String, table: &TableData, options: &AnsiOption
         output.push('\n');
     }
 
-    // Simple table rendering for ANSI
-    if !table.headers.is_empty() {
-        // Headers
-        write!(output, "│")?;
-        for header in &table.headers {
-            write!(
-                output,
-                " {}{}{} │",
-                format_ansi_text("", true, false, false, false, None, options),
-                header.content,
-                format_ansi_reset()
-            )?;
-        }
-        writeln!(output)?;
+    if table.headers.is_empty() {
+        return Ok(());
+    }
 
-        // Separator
-        write!(output, "├")?;
-        for _ in &table.headers {
-            write!(output, "─────┼")?;
+    // Columns as wide as their widest cell, measured in terminal columns
+    let columns = std::iter::once(&table.headers)
+        .chain(&table.rows)
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0);
+    let mut widths = vec![0; columns];
+    for row in std::iter::once(&table.headers).chain(&table.rows) {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(UnicodeWidthStr::width(cell.content.trim()));
         }
-        writeln!(output, "┤")?;
+    }
+    // Borders and padding take three columns per cell, plus the first border
+    fit_column_widths(
+        &mut widths,
+        options.terminal_width.saturating_sub(3 * columns + 1),
+    );
 
-        // Rows
-        for row in &table.rows {
-            write!(output, "│")?;
-            for cell in row {
-                write!(output, " {} │", cell.content)?;
-            }
-            writeln!(output)?;
-        }
+    write_ansi_table_row(
+        output,
+        &table.headers,
+        &widths,
+        &table.metadata.column_alignments,
+        true,
+        options,
+    )?;
+    let rule: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+    writeln!(output, "├{}┤", rule.join("┼"))?;
+    for row in &table.rows {
+        write_ansi_table_row(output, row, &widths, &[], false, options)?;
     }
 
     Ok(())
+}
+
+fn write_ansi_table_row(
+    output: &mut String,
+    cells: &[TableCell],
+    widths: &[usize],
+    column_alignments: &[TextAlignment],
+    bold: bool,
+    options: &AnsiOptions,
+) -> Result<()> {
+    let wrapped: Vec<Vec<String>> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, &width)| wrap_cell_text(cells.get(i).map_or("", |c| c.content.trim()), width))
+        .collect();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+
+    for line in 0..height {
+        write!(output, "│")?;
+        for (i, &width) in widths.iter().enumerate() {
+            let text = wrapped[i].get(line).map_or("", String::as_str);
+            // a header follows its column (numbers right), a cell its own alignment
+            let alignment = match (bold, column_alignments.get(i)) {
+                (true, Some(&column)) => column,
+                _ => cells.get(i).map_or(TextAlignment::Left, |c| c.alignment),
+            };
+            let padded = pad_to_width(text, width, alignment);
+            if bold && !text.is_empty() {
+                let formatted = format_ansi_text(&padded, true, false, false, false, None, options);
+                write!(output, " {formatted} │")?;
+            } else {
+                write!(output, " {padded} │")?;
+            }
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+/// Narrow the widest columns until all of them fit in `available` terminal
+/// columns, or none can be narrowed further
+fn fit_column_widths(widths: &mut [usize], available: usize) {
+    const MIN_WIDTH: usize = 3;
+
+    let mut excess = widths.iter().sum::<usize>().saturating_sub(available);
+    while excess > 0 {
+        match widths.iter_mut().max() {
+            Some(widest) if *widest > MIN_WIDTH => *widest -= 1,
+            _ => break,
+        }
+        excess -= 1;
+    }
+}
+
+/// Wrap cell text to `width` terminal columns, breaking words that are longer
+fn wrap_cell_text(text: &str, width: usize) -> Vec<String> {
+    if UnicodeWidthStr::width(text) <= width {
+        return vec![text.to_string()];
+    }
+
+    let mut lines = Vec::new();
+    for line in wrap_plain_text(text, width) {
+        let mut part = String::new();
+        let mut part_width = 0;
+        for grapheme in line.graphemes(true) {
+            let grapheme_width = UnicodeWidthStr::width(grapheme);
+            if !part.is_empty() && part_width + grapheme_width > width {
+                lines.push(std::mem::take(&mut part));
+                part_width = 0;
+            }
+            part.push_str(grapheme);
+            part_width += grapheme_width;
+        }
+        lines.push(part);
+    }
+    lines
+}
+
+/// text padded with spaces to width terminal columns
+fn pad_to_width(text: &str, width: usize, alignment: TextAlignment) -> String {
+    let padding = width.saturating_sub(UnicodeWidthStr::width(text));
+    let (left, right) = match alignment {
+        TextAlignment::Right => (padding, 0),
+        TextAlignment::Center => (padding / 2, padding - padding / 2),
+        TextAlignment::Left | TextAlignment::Justify => (0, padding),
+    };
+    format!("{}{text}{}", " ".repeat(left), " ".repeat(right))
 }
 
 fn format_ansi_text(

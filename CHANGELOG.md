@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Custom key bindings for the spacebar were silently dropped due to whitespace trimming during config parsing
 - TUI text wrapping now breaks at word boundaries instead of splitting words mid-character, matching the ANSI export ([#83](https://github.com/bgreenwell/doxx/issues/83))
+- ANSI export draws tables with their columns lined up: cells are padded to the widest cell of their column, measured in terminal columns (CJK and other wide text included), and the rule under the header follows those widths; headers are bold and aligned like their column. Tables wider than the terminal wrap their cells to fit
 
 ## [0.1.4] - 2026-05-26
 
