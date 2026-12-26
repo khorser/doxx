@@ -372,8 +372,10 @@ The tables below show the **default** preset. Run `doxx config set keymap.preset
 | `F2` | Copy search results with surrounding context |
 | `h` / `F1` | Toggle help screen |
 | `Esc` | Cancel current mode / close overlays |
-| `Enter` | Select highlighted item (outline view) |
+| `Enter` | Select highlighted item (outline view); go to the match (search) |
 | `q` | Quit |
+
+While searching, letters go into the query even when they are bound, and `↑` / `↓` move through the results; after `Enter`, the next / previous match keys move through the matches in the document.
 
 **What `vim` and `less` presets change:**
 
