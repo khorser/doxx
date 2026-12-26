@@ -207,8 +207,8 @@ impl TableCell {
     }
 
     pub fn display_width(&self) -> usize {
-        // Calculate display width considering unicode characters
-        unicode_segmentation::UnicodeSegmentation::graphemes(self.content.as_str(), true).count()
+        // Terminal columns: wide (CJK) characters and emoji take two
+        unicode_width::UnicodeWidthStr::width(self.content.as_str())
     }
 }
 
@@ -428,10 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn table_cell_display_width_counts_graphemes_not_bytes() {
-        // A multi-byte emoji is one grapheme, and should count as 1, not 4.
+    fn table_cell_display_width_counts_terminal_columns() {
+        // A four-byte emoji takes two terminal columns.
         let cell = TableCell::new("a\u{1F600}b".to_string());
-        assert_eq!(cell.display_width(), 3);
+        assert_eq!(cell.display_width(), 4);
+        assert_eq!(TableCell::new("大灯".to_string()).display_width(), 4);
     }
 
     // --- appears_to_be_header ---
