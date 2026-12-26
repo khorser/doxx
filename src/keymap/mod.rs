@@ -47,6 +47,17 @@ impl Keymap {
             .next()
             .unwrap_or_else(|| "(unbound)".to_string())
     }
+
+    /// Returns the best key for `action` that is not a plain character, for
+    /// views where characters are typed as text.
+    pub fn non_char_key_for_action(&self, action: Action) -> Option<String> {
+        self.bindings
+            .iter()
+            .filter(|(k, a)| **a == action && k.sort_priority() > 0)
+            .map(|(k, _)| k)
+            .min_by_key(|k| (k.sort_priority(), k.display()))
+            .map(KeyBinding::display)
+    }
 }
 
 impl Default for Keymap {

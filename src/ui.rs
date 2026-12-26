@@ -2,7 +2,8 @@ use anyhow::Result;
 use arboard::Clipboard;
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseEventKind,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -491,29 +492,8 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
 
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                let binding = KeyBinding::new(key.code, key.modifiers);
-                let action = app.keymap.get_action(&binding);
-
-                // In search mode, unbound character keys append to the query
-                if matches!(app.current_view, ViewMode::Search) && action.is_none() {
-                    if let KeyCode::Char(c) = key.code {
-                        app.search_query.push(c);
-                        app.search_results =
-                            crate::document::search_document(&app.document, &app.search_query);
-                        app.current_search_index = 0;
-                        continue;
-                    }
-                }
-
-                if let Some(action) = action {
-                    // Clear status message on any action except copy
-                    if app.status_message.is_some() && action != Action::Copy {
-                        app.clear_status_message();
-                    }
-
-                    if handle_action(app, action) {
-                        break;
-                    }
+                if handle_key(app, key) {
+                    break;
                 }
             }
             Event::Mouse(mouse) => {
@@ -567,6 +547,46 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
 }
 
 /// Returns true if the app should quit.
+fn handle_key(app: &mut App, key: KeyEvent) -> bool {
+    // The help overlay covers the view, so the key only closes it
+    if app.show_help {
+        app.show_help = false;
+        return false;
+    }
+
+    let binding = KeyBinding::new(key.code, key.modifiers);
+    let action = app.keymap.get_action(&binding);
+
+    // In search mode, characters append to the query even when they are bound,
+    // so any word can be typed; Ctrl and Alt combinations keep their bindings
+    if matches!(app.current_view, ViewMode::Search) {
+        if let KeyCode::Char(c) = key.code {
+            let chord = key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if action.is_none() || !chord {
+                app.search_query.push(c);
+                app.search_results =
+                    crate::document::search_document(&app.document, &app.search_query);
+                app.current_search_index = 0;
+                return false;
+            }
+        }
+    }
+
+    let Some(action) = action else {
+        return false;
+    };
+
+    // Clear status message on any action except copy
+    if app.status_message.is_some() && action != Action::Copy {
+        app.clear_status_message();
+    }
+
+    handle_action(app, action)
+}
+
+/// Returns true if the app should quit.
 fn handle_action(app: &mut App, action: Action) -> bool {
     match action {
         Action::Quit => return true,
@@ -578,6 +598,13 @@ fn handle_action(app: &mut App, action: Action) -> bool {
             }
             ViewMode::Document => {}
         },
+        // The search view hides the document, so scrolling moves through the results
+        Action::ScrollUp if matches!(app.current_view, ViewMode::Search) => {
+            app.prev_search_result()
+        }
+        Action::ScrollDown if matches!(app.current_view, ViewMode::Search) => {
+            app.next_search_result()
+        }
         Action::ScrollUp => app.scroll_up(),
         Action::ScrollDown => app.scroll_down(),
         Action::PageUp => app.page_up(10),
@@ -603,6 +630,16 @@ fn handle_action(app: &mut App, action: Action) -> bool {
             }
         }
         Action::Copy => app.copy_content(),
+        // Enter in search mode: go to the current match, where the search
+        // navigation keys move on to the others
+        Action::OutlineSelect | Action::SearchSubmit
+            if matches!(app.current_view, ViewMode::Search) =>
+        {
+            if let Some(result) = app.search_results.get(app.current_search_index) {
+                app.scroll_offset = result.element_index;
+                app.current_view = ViewMode::Document;
+            }
+        }
         Action::OutlineSelect => {
             if let Some(selected) = app.outline_state.selected() {
                 if let Some(item) = crate::document::generate_outline(&app.document).get(selected) {
@@ -779,7 +816,12 @@ fn render_search(f: &mut Frame, area: Rect, app: &App) {
             .border_style(Style::default().fg(Color::Yellow)),
     );
 
-    f.render_widget(results_list, chunks[1]);
+    // Selecting the current result keeps it in sight in a long list
+    let mut list_state = ListState::default();
+    if !app.search_results.is_empty() {
+        list_state.select(Some(app.current_search_index));
+    }
+    f.render_stateful_widget(results_list, chunks[1], &mut list_state);
 }
 
 fn render_help(f: &mut Frame, area: Rect, keymap: &Keymap) {
@@ -920,15 +962,7 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(status, area);
 
     // Navigation help (keys pulled from active keymap)
-    let km = &app.keymap;
-    let help_text = format!(
-        "[↕] Scroll [{}] Outline [{}] Search [{}] Copy [{}] Help [{}] Quit",
-        km.primary_key_for_action(Action::ToggleOutline),
-        km.primary_key_for_action(Action::EnterSearch),
-        km.primary_key_for_action(Action::Copy),
-        km.primary_key_for_action(Action::ToggleHelp),
-        km.primary_key_for_action(Action::Quit),
-    );
+    let help_text = key_hints(app);
     let help_area = Rect {
         x: area.x,
         y: area.y + 1,
@@ -941,6 +975,35 @@ fn render_status_bar(f: &mut Frame, area: Rect, app: &App) {
         .block(Block::default());
 
     f.render_widget(help, help_area);
+}
+
+fn key_hints(app: &App) -> String {
+    let km = &app.keymap;
+
+    // Characters are typed into the query, so only offer the other keys
+    if matches!(app.current_view, ViewMode::Search) {
+        let mut hints = "[↕] Results".to_string();
+        for (action, label) in [
+            (Action::OutlineSelect, "Go to match"),
+            (Action::Copy, "Copy"),
+            (Action::ToggleHelp, "Help"),
+            (Action::Escape, "Close"),
+        ] {
+            if let Some(key) = km.non_char_key_for_action(action) {
+                hints.push_str(&format!(" [{key}] {label}"));
+            }
+        }
+        return hints;
+    }
+
+    format!(
+        "[↕] Scroll [{}] Outline [{}] Search [{}] Copy [{}] Help [{}] Quit",
+        km.primary_key_for_action(Action::ToggleOutline),
+        km.primary_key_for_action(Action::EnterSearch),
+        km.primary_key_for_action(Action::Copy),
+        km.primary_key_for_action(Action::ToggleHelp),
+        km.primary_key_for_action(Action::Quit),
+    )
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
@@ -961,4 +1024,129 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup_layout[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn app(paragraphs: &[&str]) -> App {
+        let document = Document {
+            title: "test".to_string(),
+            metadata: DocumentMetadata {
+                file_path: "test.docx".to_string(),
+                file_size: 0,
+                word_count: 0,
+                page_count: 1,
+                created: None,
+                modified: None,
+                author: None,
+            },
+            elements: paragraphs
+                .iter()
+                .map(|text| DocumentElement::Heading {
+                    level: 1,
+                    text: text.to_string(),
+                    number: None,
+                })
+                .collect(),
+            image_options: ImageOptions::default(),
+        };
+        App::new(document, &Cli::parse_from(["doxx"]), &Config::default())
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> bool {
+        handle_key(app, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn search_takes_letters_bound_to_actions() {
+        let mut app = app(&["intro", "a quick john"]);
+        press(&mut app, KeyCode::Char('s'));
+        for c in "quick john".chars() {
+            assert!(!press(&mut app, KeyCode::Char(c)), "{c:?} quit");
+        }
+        assert_eq!(app.search_query, "quick john");
+        assert_eq!(app.search_results.len(), 1);
+        assert!(!app.show_help);
+        assert!(matches!(app.current_view, ViewMode::Search));
+    }
+
+    #[test]
+    fn search_keeps_ctrl_bindings() {
+        let mut app = app(&["one", "two"]);
+        app.keymap.bind(KeyBinding::ctrl('x'), Action::Quit);
+        press(&mut app, KeyCode::Char('s'));
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert!(handle_key(&mut app, ctrl_x));
+        assert_eq!(app.search_query, "");
+    }
+
+    #[test]
+    fn enter_goes_to_the_match_and_n_to_the_next() {
+        let mut app = app(&["intro", "term one", "filler", "term two"]);
+        press(&mut app, KeyCode::Char('s'));
+        for c in "term".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.current_view, ViewMode::Document));
+        assert_eq!(app.scroll_offset, 1);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.scroll_offset, 3);
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(app.scroll_offset, 1);
+    }
+
+    #[test]
+    fn arrows_move_through_the_results_in_search() {
+        let mut app = app(&["intro", "term one", "filler", "term two"]);
+        press(&mut app, KeyCode::Char('s'));
+        for c in "term".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.current_search_index, 1);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.current_search_index, 0);
+        assert!(matches!(app.current_view, ViewMode::Search));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.scroll_offset, 3);
+    }
+
+    #[test]
+    fn a_key_closes_help_and_is_not_typed() {
+        let mut app = app(&["intro"]);
+        press(&mut app, KeyCode::Char('s'));
+        for key in [KeyCode::Esc, KeyCode::Char('x'), KeyCode::F(1)] {
+            press(&mut app, KeyCode::F(1));
+            assert!(app.show_help);
+            press(&mut app, key);
+            assert!(!app.show_help, "{key:?}");
+        }
+        assert_eq!(app.search_query, "");
+        assert!(matches!(app.current_view, ViewMode::Search));
+    }
+
+    #[test]
+    fn search_hints_only_offer_keys_that_are_not_typed() {
+        let mut app = app(&["intro"]);
+        assert!(key_hints(&app).contains("[q] Quit"));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            key_hints(&app),
+            "[↕] Results [Enter] Go to match [F2] Copy [F1] Help [Esc] Close"
+        );
+    }
+
+    #[test]
+    fn enter_without_a_match_stays_in_search() {
+        let mut app = app(&["intro"]);
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.current_view, ViewMode::Search));
+    }
 }

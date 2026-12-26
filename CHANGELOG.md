@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README Rust version badge now reflects the actual 1.88+ MSRV instead of a stale 1.70+ ([#87](https://github.com/bgreenwell/doxx/issues/87))
 
 ### Fixed
+- Search accepts every character: letters bound to actions (`q`, `n`, `j`, ...) ran them instead of being typed, so many words could not be searched for; `Enter` now goes to the match in the document, `↑` / `↓` move through the results, and the status bar shows the keys that work while searching
+- Any key closes the help screen, as it says, instead of acting on the view behind it
 - Custom key bindings for the spacebar were silently dropped due to whitespace trimming during config parsing
 - TUI text wrapping now breaks at word boundaries instead of splitting words mid-character, matching the ANSI export ([#83](https://github.com/bgreenwell/doxx/issues/83))
 
