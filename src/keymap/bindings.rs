@@ -8,7 +8,12 @@ pub struct KeyBinding {
 }
 
 impl KeyBinding {
-    pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+    pub fn new(code: KeyCode, mut modifiers: KeyModifiers) -> Self {
+        // Terminals report `G` as 'G' plus SHIFT (and some do so for `?`), but the
+        // character already says it was shifted; keep one form so lookups match.
+        if matches!(code, KeyCode::Char(_)) {
+            modifiers.remove(KeyModifiers::SHIFT);
+        }
         Self { code, modifiers }
     }
 

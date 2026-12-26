@@ -101,6 +101,23 @@ mod tests {
         );
     }
 
+    // crossterm reports an uppercase letter with SHIFT set
+    #[test]
+    fn test_shifted_letters_match() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let pressed = |c| KeyBinding::new(KeyCode::Char(c), KeyModifiers::SHIFT);
+
+        let vim = Keymap::from_preset(KeymapPreset::Vim);
+        assert_eq!(vim.get_action(&pressed('G')), Some(Action::GotoEnd));
+        assert_eq!(vim.get_action(&pressed('N')), Some(Action::SearchPrevious));
+
+        let default = Keymap::default();
+        assert_eq!(
+            default.get_action(&pressed('S')),
+            Some(Action::ToggleSearchState)
+        );
+    }
+
     #[test]
     fn test_custom_override() {
         let mut km = Keymap::from_preset(KeymapPreset::Default);

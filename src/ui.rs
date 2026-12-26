@@ -1074,6 +1074,20 @@ mod tests {
     }
 
     #[test]
+    fn search_takes_shifted_letters_bound_to_actions() {
+        let mut app = app(&["intro", "Search"]);
+        let shift_s = KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT);
+        press(&mut app, KeyCode::Char('s'));
+        handle_key(&mut app, shift_s);
+        assert_eq!(app.search_query, "S");
+        assert_eq!(app.search_results.len(), 1);
+        // In the document it toggles the search highlighting
+        press(&mut app, KeyCode::Enter);
+        handle_key(&mut app, shift_s);
+        assert!(app.search_results.is_empty());
+    }
+
+    #[test]
     fn search_keeps_ctrl_bindings() {
         let mut app = app(&["one", "two"]);
         app.keymap.bind(KeyBinding::ctrl('x'), Action::Quit);
