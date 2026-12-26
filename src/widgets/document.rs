@@ -987,4 +987,22 @@ mod tests {
         );
         assert_eq!(fit_cell_content("abcdef", 4, &TextAlignment::Left), "abc…");
     }
+
+    #[test]
+    fn table_with_wide_characters_is_not_truncated_when_it_fits() {
+        let cell = |text: &str| TableCell::new(text.to_string());
+        let table = TableData::new(
+            vec![cell("灯"), cell("Id")],
+            vec![vec![cell("大灯开关"), cell("1")]],
+        );
+        let area = Rect::new(0, 0, 40, 6);
+        let mut buf = Buffer::empty(area);
+        let mut y = 0;
+        DocumentWidget::render_table(&table, area, &mut buf, &mut y, false);
+
+        // A wide character fills its cell and leaves the next one blank
+        let row: String = (0..area.width).map(|x| buf[(x, 2)].symbol()).collect();
+        assert!(!row.contains('…'), "{row}");
+        assert_eq!(row.replace(' ', ""), "大灯开关│1");
+    }
 }

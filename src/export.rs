@@ -1,4 +1,5 @@
 use anyhow::Result;
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     ansi::{export_to_ansi_with_options, AnsiOptions},
@@ -642,26 +643,15 @@ fn render_text_table_row(cells: &[TableCell], column_widths: &[usize], _is_heade
 
 fn align_text_cell_content(content: &str, alignment: TextAlignment, width: usize) -> String {
     let trimmed = content.trim();
-
-    match alignment {
-        TextAlignment::Left => format!("{trimmed:<width$}"),
-        TextAlignment::Right => format!("{trimmed:>width$}"),
-        TextAlignment::Center => {
-            let padding = width.saturating_sub(trimmed.len());
-            let left_pad = padding / 2;
-            let right_pad = padding - left_pad;
-            format!(
-                "{}{}{}",
-                " ".repeat(left_pad),
-                trimmed,
-                " ".repeat(right_pad)
-            )
-        }
-        TextAlignment::Justify => {
-            // For export, treat justify as left-aligned
-            format!("{trimmed:<width$}")
-        }
-    }
+    // Terminal columns, as the column widths are measured
+    let padding = width.saturating_sub(UnicodeWidthStr::width(trimmed));
+    let (left, right) = match alignment {
+        TextAlignment::Right => (padding, 0),
+        TextAlignment::Center => (padding / 2, padding - padding / 2),
+        // In plain text, treat justify as left-aligned
+        TextAlignment::Left | TextAlignment::Justify => (0, padding),
+    };
+    format!("{}{trimmed}{}", " ".repeat(left), " ".repeat(right))
 }
 
 pub fn export_to_ansi(document: &Document) -> Result<()> {
@@ -688,4 +678,27 @@ pub fn export_to_ansi_with_cli_options(
     let ansi_output = export_to_ansi_with_options(document, &options)?;
     print!("{ansi_output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_table_lines_up_with_wide_characters() {
+        let cell = |text: &str| TableCell::new(text.to_string());
+        let table = TableData::new(
+            vec![cell("Lamp"), cell("On")],
+            vec![
+                vec![cell("大灯开关"), cell("yes")],
+                vec![cell("Подсветка"), cell("否")],
+            ],
+        );
+        let widths = &table.metadata.column_widths;
+        let border = generate_text_table_border(widths, "├", "┼", "┤", "─");
+        for row in std::iter::once(&table.headers).chain(&table.rows) {
+            let line = render_text_table_row(row, widths, false);
+            assert_eq!(line.width(), border.width(), "{line}");
+        }
+    }
 }
